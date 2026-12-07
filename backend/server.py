@@ -7,15 +7,42 @@ HOOK=os.environ.get("WEBHOOK_SECRET","")
 ORIGIN="https://xellanoname.github.io"
 DB=os.environ.get("DATABASE_PATH","xella.sqlite")
 CAT=json.loads(os.environ.get("CATALOG_JSON","{\"101\":{\"stars\":300},\"102\":{\"stars\":1000},\"103\":{\"stars\":1000},\"104\":{\"stars\":2000},\"105\":{\"stars\":200},\"106\":{\"stars\":2200},\"107\":{\"stars\":600},\"108\":{\"stars\":1100}}"))
-LIVE=os.environ.get("PAYMENTS_ENABLED")=="1" and os.environ.get("PERSISTENT_STORAGE_CONFIRMED")=="1"
+DATABASE_URL=os.environ.get("DATABASE_URL","")
+LIVE=os.environ.get("PAYMENTS_ENABLED")=="1" and bool(DATABASE_URL)
 ADMINS=set(os.environ.get("ADMIN_IDS","").split(","))
+class PgConnection:
+    def __enter__(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        self.conn=psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=8, sslmode="require", prepare_threshold=None)
+        self.conn.execute("CREATE SCHEMA IF NOT EXISTS xella_private")
+        self.conn.execute("SET search_path TO xella_private")
+        return self
+    def execute(self,sql,params=()):
+        return self.conn.execute(sql.replace("?", "%s"),params)
+    def __exit__(self,typ,val,tb):
+        try:
+            if typ: self.conn.rollback()
+            else: self.conn.commit()
+        finally: self.conn.close()
+class LocalConnection:
+    def __enter__(self):
+        self.conn=sqlite3.connect(DB,timeout=10)
+        self.conn.row_factory=sqlite3.Row
+        return self.conn
+    def __exit__(self,typ,val,tb):
+        try:
+            if typ: self.conn.rollback()
+            else: self.conn.commit()
+        finally: self.conn.close()
 def db():
-    c=sqlite3.connect(DB,timeout=10)
-    c.row_factory=sqlite3.Row
-    return c
-with db() as c:
-    c.executescript("""CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, name TEXT, username TEXT, joined INTEGER);
-CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, uid TEXT, items TEXT, amount INTEGER, status TEXT, charge TEXT UNIQUE, created INTEGER);""")
+    return PgConnection() if DATABASE_URL else LocalConnection()
+def init_db():
+    with db() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, name TEXT, username TEXT, joined BIGINT)")
+        c.execute("CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, uid TEXT, items TEXT, amount INTEGER, status TEXT, charge TEXT UNIQUE, created BIGINT)")
+        c.execute("CREATE INDEX IF NOT EXISTS orders_uid_created ON orders(uid,created)")
+DATABASE_READY=False
 def auth(raw):
     fields=dict(parse_qsl(raw,keep_blank_values=True,strict_parsing=True))
     signature=fields.pop("hash","")
@@ -56,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204);self.send_header("Access-Control-Allow-Origin",ORIGIN);self.send_header("Access-Control-Allow-Methods","POST, OPTIONS");self.send_header("Access-Control-Allow-Headers","Content-Type");self.end_headers()
     def do_GET(self):
-        self.send(200,{"ok":True,"payments_enabled":LIVE,"webhook_configured":WEBHOOK_READY})
+        self.send(200,{"ok":True,"payments_enabled":LIVE,"webhook_configured":WEBHOOK_READY,"persistent_database":bool(DATABASE_URL) and DATABASE_READY})
     def do_POST(self):
         try:
             n=int(self.headers.get("Content-Length","0"))
@@ -109,6 +136,8 @@ def register_webhook():
         except Exception:
             print("Webhook configuration failed; check environment variables",flush=True)
 if __name__=="__main__":
+    init_db()
+    DATABASE_READY=True
     if LIVE and (not TOKEN or not HOOK or not CAT): raise SystemExit("Missing payment configuration")
     threading.Thread(target=register_webhook,daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","8080"))),Handler).serve_forever()
