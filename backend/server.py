@@ -6,8 +6,8 @@ TOKEN=os.environ.get("BOT_TOKEN","")
 HOOK=os.environ.get("WEBHOOK_SECRET","")
 ORIGIN="https://xellanoname.github.io"
 DB=os.environ.get("DATABASE_PATH","xella.sqlite")
-CAT=json.loads(os.environ.get("CATALOG_JSON","{}"))
-LIVE=os.environ.get("PAYMENTS_ENABLED")=="1"
+CAT=json.loads(os.environ.get("CATALOG_JSON","{\"101\":{\"stars\":300},\"102\":{\"stars\":1000},\"103\":{\"stars\":1000},\"104\":{\"stars\":2000},\"105\":{\"stars\":200},\"106\":{\"stars\":2200},\"107\":{\"stars\":600},\"108\":{\"stars\":1100}}"))
+LIVE=os.environ.get("PAYMENTS_ENABLED")=="1" and os.environ.get("PERSISTENT_STORAGE_CONFIRMED")=="1"
 ADMINS=set(os.environ.get("ADMIN_IDS","").split(","))
 def db():
     c=sqlite3.connect(DB,timeout=10)
@@ -42,7 +42,7 @@ def webhook(data):
         api("answerPreCheckoutQuery",dict(pre_checkout_query_id=q["id"],ok=ok,**({} if ok else {"error_message":"Заказ недоступен"})))
     m=data.get("message",{}); p=m.get("successful_payment")
     if m.get("text","").split(" ")[0].split("@")[0] in ("/paysupport","/terms") and m.get("chat",{}).get("type")=="private":
-        api("sendMessage",{"chat_id":m["chat"]["id"],"text":"Поддержка XELLA SHOP: @xevorq. Если возникла проблема с оплатой, сообщите ID заказа. Условия продажи должны быть согласованы до включения платежей."})
+        api("sendMessage",{"chat_id":m["chat"]["id"],"text":"Поддержка XELLA SHOP: @xevorq. Если возникла проблема с оплатой, сообщите ID заказа. Цифровые услуги и подписки выдаются вручную после подтверждения оплаты. По вопросам исполнения и возврата обращайтесь в поддержку."})
     if p:
         with db() as c:
             row=c.execute("SELECT * FROM orders WHERE id=?",(p["invoice_payload"],)).fetchone()
@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as c:
                     user=dict(c.execute("SELECT * FROM users WHERE id=?",(uid,)).fetchone())
                     orders=[dict(x) for x in c.execute("SELECT id,amount,status,created FROM orders WHERE uid=? ORDER BY created DESC LIMIT 100",(uid,))]
-                return self.send(200,{"user":user,"orders":orders,"admin":uid in ADMINS,"enabled":LIVE})
+                return self.send(200,{"user":user,"orders":orders,"admin":uid in ADMINS,"enabled":LIVE and WEBHOOK_READY})
             if self.path=="/admin/user":
                 if uid not in ADMINS: return self.send(403,{"error":"Forbidden"})
                 with db() as c:
@@ -82,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as c: row=c.execute("SELECT id,amount,status FROM orders WHERE id=? AND uid=?",(str(data.get("id","")),uid)).fetchone()
                 return self.send(200,dict(row)) if row else self.send(404,{"error":"Not found"})
             if self.path=="/invoice":
-                if not LIVE: return self.send(503,{"error":"Payments disabled"})
+                if not LIVE or not WEBHOOK_READY: return self.send(503,{"error":"Payments disabled"})
                 cart=data.get("cart",{}); items={}; total=0
                 if not isinstance(cart,dict) or not 1<=len(cart)<=30: raise ValueError("Invalid cart")
                 for k,q in cart.items():
