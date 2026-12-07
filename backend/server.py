@@ -1,5 +1,5 @@
 """XELLA Stars API. Run behind HTTPS; keep secrets in environment."""
-import os, json, time, hmac, hashlib, sqlite3, secrets, urllib.request
+import os, json, time, hmac, hashlib, sqlite3, secrets, urllib.request, threading
 from urllib.parse import parse_qsl
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 TOKEN=os.environ.get("BOT_TOKEN","")
@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204);self.send_header("Access-Control-Allow-Origin",ORIGIN);self.send_header("Access-Control-Allow-Methods","POST, OPTIONS");self.send_header("Access-Control-Allow-Headers","Content-Type");self.end_headers()
     def do_GET(self):
-        self.send(200,{"ok":True,"payments_enabled":LIVE})
+        self.send(200,{"ok":True,"payments_enabled":LIVE,"webhook_configured":WEBHOOK_READY})
     def do_POST(self):
         try:
             n=int(self.headers.get("Content-Length","0"))
@@ -98,6 +98,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404,{"error":"Not found"})
         except (ValueError,KeyError,TypeError): self.send(400,{"error":"Invalid request or authorization"})
         except Exception: self.send(500,{"error":"Server error"})
+WEBHOOK_READY=False
+def register_webhook():
+    global WEBHOOK_READY
+    url=os.environ.get("RENDER_EXTERNAL_URL","").rstrip("/")
+    if TOKEN and HOOK and url=="https://xella-shop.onrender.com":
+        try:
+            WEBHOOK_READY=bool(api("setWebhook",{"url":url+"/webhook","secret_token":HOOK,"allowed_updates":["message","pre_checkout_query"]}))
+            print("Webhook configured:",WEBHOOK_READY,flush=True)
+        except Exception:
+            print("Webhook configuration failed; check environment variables",flush=True)
 if __name__=="__main__":
     if LIVE and (not TOKEN or not HOOK or not CAT): raise SystemExit("Missing payment configuration")
+    threading.Thread(target=register_webhook,daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","8080"))),Handler).serve_forever()
